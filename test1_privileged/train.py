@@ -27,6 +27,8 @@ T          = 50     # diffusion timesteps
 N_STEPS    = 3000
 BATCH      = 64
 LR         = 3e-4
+SUNK_WEIGHT = 1.0
+MISS_WEIGHT = 0.05
 
 
 def pick_device():
@@ -41,17 +43,27 @@ def pick_device():
 # 1) Load demonstrations
 # ============================================================================
 def load_data():
-    states, actions = [], []
+    states, actions, weights = [], [], []
+    n_sunk = n_miss = 0
     with open(DATA_PATH) as f:
         for r in csv.DictReader(f):
             states.append([float(r["ball_x"]),    float(r["ball_y"]),
                            float(r["pillar_cx"]), float(r["pillar_cy"]),
                            float(r["hole_x"]),    float(r["hole_y"])])
             actions.append([float(r["vx"]), float(r["vy"])])
+            if int(r["sunk"]):
+                weights.append(SUNK_WEIGHT)
+                n_sunk += 1
+            else:
+                weights.append(MISS_WEIGHT)
+                n_miss += 1
     if not states:
         raise SystemExit(f"no rows in {DATA_PATH} - run ../game.py first")
     return (torch.tensor(states,  dtype=torch.float32),
-            torch.tensor(actions, dtype=torch.float32))
+            torch.tensor(actions, dtype=torch.float32),
+            torch.tensor(weights, dtype=torch.float32),
+            n_sunk,
+            n_miss)
 
 
 # ============================================================================
@@ -108,9 +120,10 @@ def make_schedule():
 def train():
     device = pick_device()
     print(f"device = {device}")
-    states, actions = load_data()
-    states, actions = states.to(device), actions.to(device)
+    states, actions, weights, n_sunk, n_miss = load_data()
+    states, actions, weights = states.to(device), actions.to(device), weights.to(device)
     print(f"loaded {len(states)} demos from {DATA_PATH}")
+    print(f"  sunk-weighted training: {n_sunk} sunk @ {SUNK_WEIGHT}, {n_miss} miss @ {MISS_WEIGHT}")
 
     model = DiffusionHead().to(device)
     betas, alphas, abar = (x.to(device) for x in make_schedule())
@@ -121,13 +134,15 @@ def train():
         idx = torch.randint(0, len(states), (BATCH,), device=device)
         s   = states[idx]
         a0  = actions[idx]
+        w   = weights[idx]
         t   = torch.randint(0, T, (BATCH,), device=device)
         eps   = torch.randn_like(a0)
         sab   = abar[t].sqrt().unsqueeze(1)
         somab = (1.0 - abar[t]).sqrt().unsqueeze(1)
         a_t   = sab * a0 + somab * eps
         eps_hat = model(a_t, t, s)
-        loss = ((eps - eps_hat) ** 2).mean()
+        per_example_loss = ((eps - eps_hat) ** 2).mean(dim=1)
+        loss = (per_example_loss * w).mean()
         opt.zero_grad(); loss.backward(); opt.step()
         if step == 1 or step % 300 == 0 or step == N_STEPS:
             print(f"  step {step:5d}/{N_STEPS}    loss = {loss.item():.4f}")

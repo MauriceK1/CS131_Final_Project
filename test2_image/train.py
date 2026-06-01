@@ -31,6 +31,8 @@ T          = 50
 N_STEPS    = 3000
 BATCH      = 32
 LR         = 3e-4
+SUNK_WEIGHT = 1.0
+MISS_WEIGHT = 0.05
 
 
 def pick_device():
@@ -53,6 +55,8 @@ def load_data():
         raise SystemExit(f"no rows in {CSV_PATH} - run ../game.py first")
     images  = np.zeros((len(rows), 3, IMG_SIZE, IMG_SIZE), dtype=np.float32)
     actions = np.zeros((len(rows), 2), dtype=np.float32)
+    weights = np.zeros((len(rows),), dtype=np.float32)
+    n_sunk = n_miss = 0
     for i, r in enumerate(rows):
         bgr = cv2.imread(os.path.join(DATA_DIR, r["image"]))
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
@@ -61,7 +65,13 @@ def load_data():
         images[i] = rgb.transpose(2, 0, 1).astype(np.float32) / 255.0
         actions[i, 0] = float(r["vx"])
         actions[i, 1] = float(r["vy"])
-    return torch.from_numpy(images), torch.from_numpy(actions)
+        if int(r["sunk"]):
+            weights[i] = SUNK_WEIGHT
+            n_sunk += 1
+        else:
+            weights[i] = MISS_WEIGHT
+            n_miss += 1
+    return torch.from_numpy(images), torch.from_numpy(actions), torch.from_numpy(weights), n_sunk, n_miss
 
 
 # ============================================================================
@@ -139,9 +149,10 @@ def make_schedule():
 def train():
     device = pick_device()
     print(f"device = {device}")
-    images, actions = load_data()
-    images, actions = images.to(device), actions.to(device)
+    images, actions, weights, n_sunk, n_miss = load_data()
+    images, actions, weights = images.to(device), actions.to(device), weights.to(device)
     print(f"loaded {len(images)} demos")
+    print(f"  sunk-weighted training: {n_sunk} sunk @ {SUNK_WEIGHT}, {n_miss} miss @ {MISS_WEIGHT}")
 
     encoder = Encoder().to(device)
     head    = DiffusionHead().to(device)
@@ -156,6 +167,7 @@ def train():
         idx = torch.randint(0, len(images), (BATCH,), device=device)
         x   = images[idx]
         a0  = actions[idx]
+        w   = weights[idx]
         t   = torch.randint(0, T, (BATCH,), device=device)
         eps   = torch.randn_like(a0)
         sab   = abar[t].sqrt().unsqueeze(1)
@@ -163,7 +175,8 @@ def train():
         a_t   = sab * a0 + somab * eps
         feat    = encoder(x)
         eps_hat = head(a_t, t, feat)
-        loss = ((eps - eps_hat) ** 2).mean()
+        per_example_loss = ((eps - eps_hat) ** 2).mean(dim=1)
+        loss = (per_example_loss * w).mean()
         opt.zero_grad(); loss.backward(); opt.step()
         if step == 1 or step % 300 == 0 or step == N_STEPS:
             print(f"  step {step:5d}/{N_STEPS}    loss = {loss.item():.4f}")

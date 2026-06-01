@@ -43,11 +43,11 @@ PILLAR_H    = 90
 
 # Physics
 MAX_SPEED   = 950.0
-DAMPING     = 0.25
-WALL_BOUNCE = 0.92
-STOP_SPEED  = 55.0
+DAMPING     = 0.45
+WALL_BOUNCE = 0.96
+STOP_SPEED  = 35.0
 DT          = 1 / 240
-MAX_T       = 2.0
+MAX_T       = 2.8
 
 # Data
 IMG_SIZE      = 96
